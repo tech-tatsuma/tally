@@ -1,17 +1,18 @@
 import uuid
 from contextlib import asynccontextmanager
-from datetime import date, datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 
 from fastmcp import FastMCP
 from fastmcp.server.dependencies import get_http_request
 from sqlalchemy import select
 
+from app.core.config import get_settings
 from app.core.security import token_hash
 from app.db.session import SessionLocal
-from app.models.entities import McpConnection, TransactionType, User
+from app.models.entities import McpConnection, Transaction, TransactionType, User
 from app.repositories.finance import FinanceRepository
-from app.schemas.common import AccountCreate, AccountUpdate, RecurringCreate, RecurringUpdate, TransactionCreate, TransactionUpdate
+from app.schemas.common import RecurringCreate, RecurringUpdate, TransactionCreate, TransactionUpdate
 from app.services.analytics import AnalyticsService
 from app.services.finance import FinanceService
 
@@ -46,6 +47,42 @@ def clean(value):
     return value
 
 
+def app_day(value: str) -> date:
+    """Interpret a YYYY-MM-DD date, or a datetime, as a calendar day in the app timezone."""
+    zone = get_settings().timezone
+    if len(value) == 10:
+        return date.fromisoformat(value)
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=zone)
+    return parsed.astimezone(zone).date()
+
+
+def period_bounds(start: str, end: str) -> tuple[datetime, datetime]:
+    zone = get_settings().timezone
+    start_day, end_day = app_day(start), app_day(end)
+    if end_day < start_day:
+        raise ValueError("end must be on or after start")
+    return (
+        datetime.combine(start_day, time.min, tzinfo=zone),
+        datetime.combine(end_day, time.max, tzinfo=zone),
+    )
+
+
+def transaction_payload(tx: Transaction) -> dict:
+    return clean({
+        "id": tx.id,
+        "account_id": tx.account_id,
+        "category_id": tx.category_id,
+        "type": tx.type,
+        "amount": tx.amount,
+        "occurred_at": tx.occurred_at,
+        "title": tx.title,
+        "description": tx.description,
+        "journal": tx.journal,
+    })
+
+
 @mcp.tool(description="List the user's active accounts with balances calculated from transactions.")
 async def list_accounts():
     async with user_session() as (s, user_id): return clean(await FinanceService(s, user_id).list_accounts())
@@ -56,30 +93,37 @@ async def get_account(account_id: str):
     async with user_session() as (s, user_id): return clean(await FinanceService(s, user_id).get_account(uuid.UUID(account_id)))
 
 
-@mcp.tool(description="Create a bank, cash, wallet, investment, or other account.")
-async def create_account(name: str, account_type: str = "bank", initial_balance: str = "0", institution_name: str | None = None):
-    async with user_session() as (s, user_id): return clean(await FinanceService(s, user_id).create_account(AccountCreate(name=name, account_type=account_type, initial_balance=Decimal(initial_balance), institution_name=institution_name)))
-
-
-@mcp.tool(description="Update an account by exact ID. Only supplied fields are changed.")
-async def update_account(account_id: str, name: str | None = None, description: str | None = None):
-    async with user_session() as (s, user_id): return clean(await FinanceService(s, user_id).update_account(uuid.UUID(account_id), AccountUpdate(name=name, description=description)))
-
-
-@mcp.tool(description="Archive an account by exact ID. Its history remains intact.")
-async def delete_account(account_id: str):
-    async with user_session() as (s, user_id): await FinanceService(s, user_id).archive_account(uuid.UUID(account_id)); return {"archived": account_id}
-
-
 @mcp.tool(description="Get the calculated balance for one account by exact ID.")
 async def get_account_balance(account_id: str): return await get_account(account_id)
 
 
-@mcp.tool(description="Search transactions before choosing an exact ID to update or delete. Supports date range, account, category, type, and keyword.")
-async def list_transactions(start: str | None = None, end: str | None = None, account_id: str | None = None, category_id: str | None = None, transaction_type: str | None = None, keyword: str | None = None, page: int = 1, page_size: int = 50):
+@mcp.tool(description="List transactions in an inclusive date range, including each transaction's journal. start and end are YYYY-MM-DD in Asia/Tokyo. Optional filters: account, category, type, and keyword.")
+async def list_transactions(start: str, end: str, account_id: str | None = None, category_id: str | None = None, transaction_type: str | None = None, keyword: str | None = None, page: int = 1, page_size: int = 200):
+    try:
+        start_at, end_at = period_bounds(start, end)
+    except ValueError as error:
+        return {"error": str(error)}
+    page_size = min(max(page_size, 1), 1000)
     async with user_session() as (s, user_id):
-        items, total = await FinanceRepository(s).list_transactions(user_id, start=datetime.fromisoformat(start) if start else None, end=datetime.fromisoformat(end) if end else None, account_id=uuid.UUID(account_id) if account_id else None, category_id=uuid.UUID(category_id) if category_id else None, type_=TransactionType(transaction_type) if transaction_type else None, keyword=keyword, page=page, page_size=page_size)
-        return clean({"items": [i.__dict__ for i in items], "total": total, "next_step": "Use the exact transaction id for updates or deletion."})
+        items, total = await FinanceRepository(s).list_transactions(
+            user_id,
+            start=start_at,
+            end=end_at,
+            account_id=uuid.UUID(account_id) if account_id else None,
+            category_id=uuid.UUID(category_id) if category_id else None,
+            type_=TransactionType(transaction_type) if transaction_type else None,
+            keyword=keyword,
+            page=page,
+            page_size=page_size,
+        )
+        return {
+            "items": [transaction_payload(item) for item in items],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "start": start_at.date().isoformat(),
+            "end": end_at.date().isoformat(),
+        }
 
 
 @mcp.tool(description="Get one transaction by exact ID, including description and journal.")
@@ -94,14 +138,9 @@ async def create_transaction(account_id: str, transaction_type: str, amount: str
     async with user_session() as (s, user_id): return clean((await FinanceService(s, user_id).create_transaction(data)).__dict__)
 
 
-@mcp.tool(description="Update one transaction by exact ID. Search first if the user's description is ambiguous.")
+@mcp.tool(description="Update one transaction by exact ID. Use list_transactions first if the description is ambiguous.")
 async def update_transaction(transaction_id: str, amount: str | None = None, title: str | None = None, description: str | None = None, journal: str | None = None):
     async with user_session() as (s, user_id): return clean((await FinanceService(s, user_id).update_transaction(uuid.UUID(transaction_id), TransactionUpdate(amount=Decimal(amount) if amount else None, title=title, description=description, journal=journal))).__dict__)
-
-
-@mcp.tool(description="Delete one transaction by exact ID. Search and confirm candidates before calling this tool.")
-async def delete_transaction(transaction_id: str):
-    async with user_session() as (s, user_id): await FinanceService(s, user_id).delete_transaction(uuid.UUID(transaction_id)); return {"deleted": transaction_id}
 
 
 @mcp.tool(description="List fixed expenses and recurring income with enabled state and next run date.")

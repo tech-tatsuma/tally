@@ -156,7 +156,7 @@ type McpConnection = {
   created_at: string;
 };
 
-const API = process.env.NEXT_PUBLIC_API_URL || "http://localhost:4001/api/v1";
+const API = process.env.NEXT_PUBLIC_API_URL || "/api/v1";
 const apiFetch = (input: string, init: RequestInit = {}) =>
   fetch(input, { ...init, credentials: "include" });
 
@@ -240,6 +240,18 @@ async function fetchAccounts(): Promise<Account[]> {
 }
 const tokyoDay = (at: Date) =>
   new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Tokyo" }).format(at);
+const tokyoCalendar = (value: Date | string) => {
+  const day = tokyoDay(value instanceof Date ? value : new Date(value));
+  const [year, month, date] = day.split("-");
+  return {
+    day,
+    month: `${year}-${month}`,
+    year,
+    dayLabel: `${Number(month)}/${Number(date)}`,
+    monthLabel: `${year}年${Number(month)}月`,
+    yearLabel: `${year}年`,
+  };
+};
 const markedInvestmentBalance = (
   account: Account,
   transactions: Transaction[],
@@ -1486,13 +1498,55 @@ function Transactions({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkCategoryId, setBulkCategoryId] = useState("");
   const [bulkSaving, setBulkSaving] = useState(false);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [accountFilter, setAccountFilter] = useState("");
+  const [draftDateFrom, setDraftDateFrom] = useState("");
+  const [draftDateTo, setDraftDateTo] = useState("");
+  const [draftAccountFilter, setDraftAccountFilter] = useState("");
+  const hasAdvancedFilter = Boolean(dateFrom || dateTo || accountFilter);
+  const openAdvancedFilter = () => {
+    setDraftDateFrom(dateFrom);
+    setDraftDateTo(dateTo);
+    setDraftAccountFilter(accountFilter);
+    setFilterOpen(true);
+  };
+  const applyAdvancedFilter = () => {
+    setDateFrom(draftDateFrom);
+    setDateTo(draftDateTo);
+    setAccountFilter(draftAccountFilter);
+    setFilterOpen(false);
+  };
+  const clearAdvancedFilter = () => {
+    setDateFrom("");
+    setDateTo("");
+    setAccountFilter("");
+    setDraftDateFrom("");
+    setDraftDateTo("");
+    setDraftAccountFilter("");
+    setFilterOpen(false);
+  };
   const filtered = sortTransactionsByDate(
-    transactions.filter(
-      (t) =>
-        (type === "all" || t.type === type) &&
-        t.title.toLowerCase().includes(query.toLowerCase()),
-    ),
+    transactions.filter((t) => {
+      if (type !== "all" && t.type !== type) return false;
+      if (!t.title.toLowerCase().includes(query.toLowerCase())) return false;
+      if (accountFilter && t.account_id !== accountFilter) return false;
+      const day = tokyoCalendar(t.occurred_at).day;
+      if (dateFrom && day < dateFrom) return false;
+      if (dateTo && day > dateTo) return false;
+      return true;
+    }),
   );
+  const accountFilterName = accounts.find((a) => a.id === accountFilter)?.name;
+  const filterSummary = [
+    dateFrom || dateTo
+      ? `${dateFrom || "…"} 〜 ${dateTo || "…"}`
+      : null,
+    accountFilterName,
+  ]
+    .filter(Boolean)
+    .join(" · ");
   const selectedForBulk = filtered.filter((item) => selectedIds.has(item.id) && item.type !== "transfer");
   const selectedItems = filtered.filter((item) => selectedIds.has(item.id));
   const selectedTypes = new Set(selectedForBulk.map((item) => item.type));
@@ -1646,8 +1700,22 @@ function Transactions({
             収入
           </button>
         </div>
-        <button className="secondary">日付・口座で絞る</button>
+        <button
+          className={hasAdvancedFilter ? "primary" : "secondary"}
+          aria-pressed={hasAdvancedFilter}
+          onClick={openAdvancedFilter}
+        >
+          {hasAdvancedFilter ? "絞り込み中" : "日付・口座で絞る"}
+        </button>
       </div>
+      {hasAdvancedFilter && (
+        <div className="filter-summary">
+          <span>{filterSummary}</span>
+          <button className="danger-link" onClick={clearAdvancedFilter}>
+            クリア
+          </button>
+        </div>
+      )}
       <section className="panel">
         <div className="table-caption">
           <span>{filtered.length}件の取引</span>
@@ -1740,6 +1808,62 @@ function Transactions({
             )}
           </aside>
         </div>
+      )}
+      {filterOpen && (
+        <Modal title="日付・口座で絞る" close={() => setFilterOpen(false)}>
+          <form
+            className="modal-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              applyAdvancedFilter();
+            }}
+          >
+            <div className="inline-fields">
+              <label>
+                <span>開始日</span>
+                <input
+                  type="date"
+                  value={draftDateFrom}
+                  max={draftDateTo || undefined}
+                  onChange={(event) => setDraftDateFrom(event.target.value)}
+                />
+              </label>
+              <label>
+                <span>終了日</span>
+                <input
+                  type="date"
+                  value={draftDateTo}
+                  min={draftDateFrom || undefined}
+                  onChange={(event) => setDraftDateTo(event.target.value)}
+                />
+              </label>
+            </div>
+            <label>
+              <span>口座</span>
+              <select
+                value={draftAccountFilter}
+                onChange={(event) => setDraftAccountFilter(event.target.value)}
+              >
+                <option value="">すべての口座</option>
+                {accounts.map((account) => (
+                  <option key={account.id} value={account.id}>
+                    {account.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="modal-actions">
+              <button
+                type="button"
+                className="secondary"
+                onClick={clearAdvancedFilter}
+              >
+                クリア
+              </button>
+              <button className="primary">絞り込む</button>
+            </div>
+          </form>
+        </Modal>
       )}
     </div>
   );
@@ -3066,16 +3190,41 @@ function Analytics({ transactions, categories }: PageProps) {
     () => transactions.filter((t) => t.type !== "transfer"),
     [transactions],
   );
+  const now = tokyoCalendar(new Date());
+  const currentKey =
+    period === "daily" ? now.day : period === "monthly" ? now.month : now.year;
+  const currentLabel =
+    period === "daily"
+      ? now.dayLabel
+      : period === "monthly"
+        ? now.monthLabel
+        : now.yearLabel;
+  const periodName =
+    period === "daily" ? "今日" : period === "yearly" ? "今年" : "今月";
+  const periodTransactions = useMemo(
+    () =>
+      relevant.filter((t) => {
+        const calendar = tokyoCalendar(t.occurred_at);
+        const key =
+          period === "daily"
+            ? calendar.day
+            : period === "monthly"
+              ? calendar.month
+              : calendar.year;
+        return key === currentKey;
+      }),
+    [relevant, period, currentKey],
+  );
   const totals = useMemo(
     () =>
-      relevant.reduce(
+      periodTransactions.reduce(
         (sum, t) => ({
           ...sum,
           [t.type]: sum[t.type as "income" | "expense"] + Number(t.amount),
         }),
         { income: 0, expense: 0 },
       ),
-    [relevant],
+    [periodTransactions],
   );
   const rows = useMemo(() => {
     const grouped = new Map<
@@ -3083,19 +3232,19 @@ function Analytics({ transactions, categories }: PageProps) {
       { label: string; income: number; expense: number }
     >();
     relevant.forEach((t) => {
-      const d = new Date(t.occurred_at);
+      const calendar = tokyoCalendar(t.occurred_at);
       const key =
         period === "daily"
-          ? d.toISOString().slice(0, 10)
+          ? calendar.day
           : period === "monthly"
-            ? d.toISOString().slice(0, 7)
-            : String(d.getFullYear());
+            ? calendar.month
+            : calendar.year;
       const label =
         period === "daily"
-          ? `${d.getMonth() + 1}/${d.getDate()}`
+          ? calendar.dayLabel
           : period === "monthly"
-            ? `${d.getFullYear()}年${d.getMonth() + 1}月`
-            : `${d.getFullYear()}年`;
+            ? calendar.monthLabel
+            : calendar.yearLabel;
       const row = grouped.get(key) || { label, income: 0, expense: 0 };
       row[t.type as "income" | "expense"] += Number(t.amount);
       grouped.set(key, row);
@@ -3111,7 +3260,7 @@ function Analytics({ transactions, categories }: PageProps) {
   const maxValue = Math.max(1, ...rows.flatMap((r) => [r.income, r.expense]));
   const visibleRows = period === "daily" ? rows.slice(-14) : rows;
   const categoryTotals = useMemo(() => {
-    const expenses = relevant.filter((t) => t.type === "expense");
+    const expenses = periodTransactions.filter((t) => t.type === "expense");
     const rows = categories
       .filter((c) => c.type === "expense")
       .map((c) => ({
@@ -3137,7 +3286,7 @@ function Analytics({ transactions, categories }: PageProps) {
       });
     }
     return rows;
-  }, [categories, relevant]);
+  }, [categories, periodTransactions]);
   const categorySpendTotal = categoryTotals.reduce((n, c) => n + c.amount, 0);
   const activeCategory = categoryTotals.find((c) => c.id === activeCategoryId) ?? null;
   const focusedBar = visibleRows.find((r) => r.key === barFocus?.key) ?? null;
@@ -3185,21 +3334,21 @@ function Analytics({ transactions, categories }: PageProps) {
       </div>
       <section className="metric-grid">
         <Metric
-          label="収入"
+          label={`${periodName}の収入`}
           value={money(totals.income)}
-          note={`${relevant.filter((t) => t.type === "income").length}件の収入`}
+          note={`${currentLabel} · ${periodTransactions.filter((t) => t.type === "income").length}件`}
           tone="income"
         />
         <Metric
-          label="支出"
+          label={`${periodName}の支出`}
           value={money(totals.expense)}
-          note={`${relevant.filter((t) => t.type === "expense").length}件の支出`}
+          note={`${currentLabel} · ${periodTransactions.filter((t) => t.type === "expense").length}件`}
           tone="expense"
         />
         <Metric
-          label="純収支"
+          label={`${periodName}の純収支`}
           value={money(totals.income - totals.expense)}
-          note={`貯蓄率 ${savingsRate}%`}
+          note={`${currentLabel} · 貯蓄率 ${savingsRate}%`}
           tone="balance"
         />
       </section>
@@ -3327,7 +3476,7 @@ function Analytics({ transactions, categories }: PageProps) {
           )}
         </section>
         <section className="panel category-analysis">
-          <SectionHead title="カテゴリ別支出" />
+          <SectionHead title={`${periodName}のカテゴリ別支出`} />
           {categoryTotals.length ? (
             <div
               onMouseOver={(event) => {
@@ -3703,7 +3852,7 @@ function Settings({
     setRestoring(true);
     try {
       const payload = JSON.parse(await file.text());
-      if (payload.schema_version !== 1 || !payload.data) throw new Error();
+      if (![1, 2].includes(payload.schema_version) || !payload.data) throw new Error();
       const r = await apiFetch(`${API}/backup/restore?confirm=true`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
