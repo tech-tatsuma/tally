@@ -142,3 +142,25 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   .transaction-list.detailed .transaction-row>button { grid-template-columns:34px minmax(0,1fr) minmax(0,auto); gap:6px; }
   .transaction-list b { white-space:normal; overflow-wrap:anywhere; }
 }
+
+/* Keep mobile Safari from zooming when a form control receives focus. */
+@media (max-width:959px) {
+  input,select,textarea { font-size:16px; }
+
+  /* iOS WebKit can add inline padding outside a native date field's width. */
+  input[type="date"] {
+    display:block;
+    box-sizing:border-box;
+    width:100%;
+    min-width:0;
+    max-width:100%;
+    padding-inline:0;
+  }
+
+  input[type="date"]::-webkit-date-and-time-value {
+    min-width:0;
+    margin:0;
+    padding-inline:12px;
+    text-align:start;
+  }
+}
