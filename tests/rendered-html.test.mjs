@@ -50,3 +50,18 @@ test("includes login, password recovery, profile, and role-aware management", as
     /conic-gradient\(#2d4b9b 0 42%,#00c4cc 42% 66%/,
   );
 });
+
+test("declares the PWA manifest and iOS touch icon", async () => {
+  const html = await (await render()).text();
+  assert.match(html, /rel="manifest"[^>]*href="[^"]*manifest\.webmanifest"/);
+  assert.match(html, /rel="apple-touch-icon"[^>]*href="[^"]*tally-180\.png"/);
+  const manifest = JSON.parse(await readFile(new URL("../public/manifest.webmanifest", import.meta.url), "utf8"));
+  assert.equal(manifest.display, "standalone");
+  for (const size of [180, 192, 512]) {
+    const png = await readFile(new URL(`../public/tally-${size}.png`, import.meta.url));
+    assert.equal(png.subarray(1,4).toString(), "PNG");
+    assert.equal(png.readUInt32BE(16), size);
+    assert.equal(png.readUInt32BE(20), size);
+    if (size !== 180) assert.ok(manifest.icons.some(icon => icon.src === `/tally-${size}.png` && icon.sizes === `${size}x${size}`));
+  }
+});
