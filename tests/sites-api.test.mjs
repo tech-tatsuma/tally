@@ -330,6 +330,10 @@ describe("finance", () => {
     assert.deepEqual(history, [{ date: "2026-07-31", assets: "15000.00" }, { date: "2026-08-31", assets: "16800.00" }]);
     const daily = (await client("/analytics/assets?from=2026-08-01&to=2026-08-03&interval=daily")).data;
     assert.deepEqual(daily.map((p) => p.assets), ["15000.00", "18000.00", "16800.00"]);
+    const slice = await client("/analytics/assets?from=2026-08-02&to=2026-08-03&interval=daily");
+    assert.deepEqual(slice.data, daily.slice(1));
+    const single = await client("/analytics/assets?from=2026-08-03&to=2026-08-03&interval=daily");
+    assert.deepEqual(single.data, daily.slice(2));
     const ranking = (await client("/analytics/categories?from=2026-08-01&to=2026-08-31")).data;
     assert.equal(ranking[0].amount, "1200.00");
     assert.equal((await client("/analytics/cashflow?from=2026-08-01")).status, 422);
