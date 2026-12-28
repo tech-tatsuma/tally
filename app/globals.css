@@ -190,3 +190,37 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
   .settings-page .profile-row > div,.settings-page .token-list span { min-width:0; max-width:100% }
   .settings-page .token-list>div { flex-wrap:wrap }
 }
+
+.asset-trend {padding:clamp(14px,3vw,26px);margin-bottom:24px;font-variant-numeric:tabular-nums}
+.trend-heading,.trend-summary,.trend-presets,.trend-dates {display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.trend-heading,.trend-summary {justify-content:space-between}
+.asset-trend h2 {font-size:19px;margin:0;font-weight:700}
+.trend-presets {gap:4px;background:var(--bg);padding:3px;border-radius:9px}
+.trend-presets button {background:transparent;color:var(--muted);font-size:13px;padding:6px 12px;min-height:36px;border:0;border-radius:6px}
+.trend-presets button[aria-pressed=true] {background:var(--blue);color:white;font-weight:bold}
+.trend-dates {margin:16px 0;display:grid;grid-template-columns:repeat(2,minmax(0,180px))}
+.trend-dates label,.trend-summary span,.asset-trend small {display:block;color:var(--muted);font-size:12px}
+.trend-dates label {min-width:0}
+.trend-dates input {display:block;box-sizing:border-box;width:100%;max-width:100%;min-width:0;min-height:44px;margin-top:5px;border:1px solid var(--border);background:white;color:var(--ink);border-radius:7px;padding:6px 8px;font:inherit;font-size:16px}
+.trend-summary {border-top:1px solid var(--head);padding-top:16px;align-items:baseline}
+.trend-summary strong {font-size:clamp(21px,3vw,30px);line-height:1.55}
+.trend-summary div+div {text-align:right}
+.trend-summary b {font-size:16px;line-height:2}
+.trend-frame {display:grid;grid-template-columns:auto minmax(0,1fr);gap:12px;margin:24px 8px 38px 0;color:var(--muted);font-size:12px}
+.trend-scale {display:flex;flex-direction:column;justify-content:space-between;text-align:right;line-height:0}
+.trend-plot {position:relative;min-width:0;height:clamp(170px,25vw,270px);touch-action:pan-y;cursor:crosshair;user-select:none}
+.trend-plot svg {display:block;width:100%;height:100%;overflow:visible}
+.trend-plot i,.trend-plot em {position:absolute;pointer-events:none}
+.trend-plot i {top:0;bottom:0;border-left:1px dashed #0084a5}
+.trend-plot em {width:12px;height:12px;border:2px solid white;border-radius:50%;background:#0077b6;transform:translate(-50%,-50%);box-shadow:0 0 0 2px #0077b622}
+.trend-axis {display:flex;justify-content:space-between;margin-top:9px}
+.trend-axis span:only-child {margin:auto}
+@media(max-width:540px){
+  .trend-presets {width:100%;display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+  .trend-presets button {padding-inline:2px;min-height:40px}
+  .trend-frame {font-size:10px;gap:7px}
+  .trend-dates {gap:8px}
+  .trend-dates input {padding-inline:3px}
+  .trend-summary {gap:6px}
+}
+@media(max-width:365px){.trend-dates{grid-template-columns:minmax(0,1fr)}}

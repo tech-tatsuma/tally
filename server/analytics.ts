@@ -1,7 +1,7 @@
 // Port of backend/app/services/analytics.py.
 import { Db, addDays, dateParts, formatCents, isoFromMillis, zonedDayStartMs, zonedDate, millisOf, ymd } from "./core";
 import { AccountRow } from "./models";
-import { FinanceService, valuationAsOf } from "./finance";
+import { FinanceService } from "./finance";
 
 export type Interval = "daily" | "monthly" | "yearly";
 
@@ -13,7 +13,10 @@ export class AnalyticsService {
   }
 
   private endOfDay(day: string) {
-    return isoFromMillis(zonedDayStartMs(addDays(day, 1), this.finance.settings.appTimezone) - 1, 999);
+    const zone = this.finance.settings.appTimezone;
+    // Avoid constructing a timezone formatter per day for long Japanese histories.
+    if (zone === "Asia/Tokyo" && day >= "1952-01-01") return day + "T14:59:59.999999Z";
+    return isoFromMillis(zonedDayStartMs(addDays(day, 1), zone) - 1, 999);
   }
 
   async cashflow(start: string, end: string, interval: Interval = "monthly") {
@@ -52,7 +55,7 @@ export class AnalyticsService {
     const accounts = await this.db.all<AccountRow>("SELECT * FROM accounts WHERE user_id = ? AND is_archived = 0", userId);
     const pointDates: string[] = [];
     let [y, m] = dateParts(start);
-    let cursor = ymd(y, m, 1);
+    let cursor = start;
     while (cursor <= end) {
       [y, m] = dateParts(cursor);
       const next = interval === "yearly" ? ymd(y + 1, 1, 1) : interval === "daily" ? addDays(cursor, 1) : m === 12 ? ymd(y + 1, 1, 1) : ymd(y, m + 1, 1);
@@ -76,6 +79,8 @@ export class AnalyticsService {
     const known = new Set(ids);
     const running = new Map(accounts.map((a) => [a.id, Number(a.initial_balance_cents)]));
     let index = 0;
+    const marks = new Map<string, number>();
+    let valuationIndex = 0;
     const points = [];
     for (const pointDate of pointDates) {
       const at = this.endOfDay(pointDate);
@@ -83,18 +88,13 @@ export class AnalyticsService {
         const move = movements[index++];
         if (known.has(move.account_id)) running.set(move.account_id, (running.get(move.account_id) ?? 0) + Number(move.impact));
       }
-      const asOf = valuationAsOf(this.finance.settings, at);
+      while (valuationIndex < valuations.length && valuations[valuationIndex].valued_on <= pointDate) {
+        const v = valuations[valuationIndex++];
+        if (investmentIds.has(v.account_id)) marks.set(v.account_id, Number(v.amount_cents));
+      }
       let total = 0;
       for (const account of accounts) {
-        let balance = running.get(account.id) ?? 0;
-        if (investmentIds.has(account.id)) {
-          let mark: number | undefined;
-          for (const v of valuations) {
-            if (v.account_id === account.id && v.valued_on <= asOf) mark = Number(v.amount_cents);
-          }
-          if (mark !== undefined) balance = mark;
-        }
-        total += balance;
+        total += marks.get(account.id) ?? running.get(account.id) ?? 0;
       }
       points.push({ date: pointDate, assets: formatCents(total) });
     }

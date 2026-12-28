@@ -1224,7 +1224,7 @@ function CategoryField({
 }) {
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState("");
-  const [color, setColor] = useState(() => nextCategoryColor(categories));
+  const [color, setColor] = useState<string>(() => nextCategoryColor(categories));
   const visible = categories.filter((c) => c.type === type);
   const add = async () => {
     const trimmed = name.trim();
@@ -1959,7 +1959,11 @@ function TransactionEditor({
     try {
       let updated: Transaction = {
         ...item,
-        ...payload,
+        occurred_at: payload.occurred_at,
+        category_id: payload.category_id ? String(payload.category_id) : undefined,
+        title: String(payload.title ?? ""),
+        description: payload.description ? String(payload.description) : undefined,
+        journal: payload.journal ? String(payload.journal) : undefined,
         account_id: String(payload.account_id),
         amount: Number(payload.amount),
       };
@@ -3230,6 +3234,110 @@ function CategoryDonut({
   );
 }
 
+type AssetPoint = { date: string; assets: string };
+
+function AssetTrend() {
+  const today = toDateInput(new Date().toISOString());
+  const daysBack = (n: number) =>
+    new Date(Date.parse(today) - (n - 1) * 86400000).toISOString().slice(0, 10);
+  const [from, setFrom] = useState(() => daysBack(30));
+  const [to, setTo] = useState(today);
+  const [points, setPoints] = useState<AssetPoint[]>([]);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [focus, setFocus] = useState<number | null>(null);
+  const invalid = !from || !to ? "開始日と終了日を入力してください。"
+    : from > to ? "終了日は開始日以降にしてください。"
+    : to > today ? "終了日は今日までの日付にしてください。" : "";
+  useEffect(() => {
+    setFocus(null);
+    setFailed(false);
+    setPoints([]);
+    if (invalid) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      try {
+        const url = `${API}/analytics/assets?from=${from}&to=${to}&interval=daily`;
+        const response = await apiFetch(url, { signal: controller.signal });
+        if (!response.ok) throw new Error();
+        const rows: AssetPoint[] = await response.json();
+        if (!rows.length) throw new Error();
+        if (!controller.signal.aborted) setPoints(rows);
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      }
+    }, 180);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [from, to, invalid, retry]);
+
+  const chart = useMemo(() => {
+    const values = points.map(p => Number(p.assets));
+    const min = values.reduce((v, n) => Math.min(v, n), Infinity);
+    const max = values.reduce((v, n) => Math.max(v, n), -Infinity);
+    const step = Math.max(1, Math.ceil((max - min) / 4));
+    const bottom = Math.floor((max + min) / 2) - 2 * step;
+    const ticks = [4,3,2,1,0].map(i => bottom + i * step);
+    const xs = values.map((_, i) => values.length === 1 ? 50 : 100 * i / (values.length - 1));
+    const ys = values.map(v => 100 - (v - bottom) * 25 / step);
+    const line = xs.map((x,i) => x.toFixed(3) + "," + ys[i].toFixed(3)).join(" ");
+    return { ticks, xs, ys, line, change: values[values.length - 1] - values[0] };
+  }, [points]);
+  const last = points.length - 1;
+  const index = Math.min(focus ?? last, last);
+  const point = points[index];
+  const inspect = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    setFocus(Math.max(0, Math.min(last, Math.round(last * (e.clientX - rect.left) / rect.width))));
+  };
+  return (
+    <section className="panel asset-trend" aria-label="資産合計の推移">
+      <div className="trend-heading">
+        <h2>資産合計の推移</h2>
+        <div className="trend-presets">
+          {[7,30,90,365].map(n => (
+            <button key={n} type="button" aria-pressed={from === daysBack(n) && to === today}
+              onClick={() => {setFrom(daysBack(n)); setTo(today);}}>{n}日</button>
+          ))}
+        </div>
+      </div>
+      <div className="trend-dates">
+        <label>開始日<input type="date" max={today} value={from} onChange={e => setFrom(e.target.value)} /></label>
+        <label>終了日<input type="date" max={today} value={to} onChange={e => setTo(e.target.value)} /></label>
+      </div>
+      {invalid ? <p role="alert">{invalid}</p> : failed ?
+        <p role="alert">履歴を取得できませんでした。 <button className="inline-add" onClick={() => setRetry(v => v + 1)}>再試行</button></p>
+        : !point ? <p role="status">資産履歴を読み込み中…</p> :
+        <>
+          <div className="trend-summary">
+            <div><span>{point.date.replaceAll("-", "/")}</span><strong>{money(point.assets)}</strong></div>
+            <div><span>期間の増減</span><b style={{color:chart.change < 0 ? "var(--danger)" : "var(--green)"}}>{chart.change > 0 ? "+" : ""}{money(chart.change)}</b></div>
+          </div>
+          <div className="trend-frame">
+            <div className="trend-scale">{chart.ticks.map(v => <span key={v}>{money(v)}</span>)}</div>
+            <div className="trend-plot" role="slider" tabIndex={0} aria-label="資産額を日別に確認"
+              aria-valuemin={0} aria-valuemax={last} aria-valuenow={index} aria-valuetext={point.date + " " + money(point.assets)}
+              onPointerDown={inspect} onPointerMove={inspect}
+              onPointerLeave={e => { if(e.pointerType === "mouse") setFocus(null); }}
+              onKeyDown={e => {
+                const keys: Record<string, number> = { ArrowLeft:index-1, ArrowRight:index+1, Home:0, End:last };
+                if (Object.hasOwn(keys,e.key)) {e.preventDefault(); setFocus(Math.min(last, Math.max(0, keys[e.key])));}
+              }}>
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+                <defs><linearGradient id="asset-fill" x2="0" y2="1"><stop stopColor="#00b6bb" stopOpacity=".2"/><stop offset="1" stopColor="#00b6bb" stopOpacity=".01"/></linearGradient></defs>
+                {[0,25,50,75,100].map(y => <line key={y} y1={y} y2={y} x2="100" stroke="#e8e7e4" vectorEffect="non-scaling-stroke"/>)}
+                {last > 0 && <><polygon points={`0,100 ${chart.line} 100,100`} fill="url(#asset-fill)"/>
+                  <polyline points={chart.line} fill="none" stroke="#0077b6" strokeWidth="2.5" strokeLinejoin="round" vectorEffect="non-scaling-stroke"/></>}
+              </svg>
+              <i style={{left:chart.xs[index]+"%"}}/><em style={{left:chart.xs[index]+"%",top:chart.ys[index]+"%"}}/>
+              <div className="trend-axis">{[...new Set([0, Math.floor(last/2), last])].map(i => <span key={i}>{points[i].date.slice(last >= 365 ? 2 : 5).replaceAll("-", "/")}</span>)}</div>
+            </div>
+          </div>
+          <small>日本時間の日別合計（本日は現在まで）。グラフをなぞると日付と金額を確認できます。</small>
+        </>}
+    </section>
+  );
+}
+
 function Analytics({ transactions, categories }: PageProps) {
   const [period, setPeriod] = useState<"daily" | "monthly" | "yearly">(
     "monthly",
@@ -3351,6 +3459,7 @@ function Analytics({ transactions, categories }: PageProps) {
   return (
     <div className="page">
       <PageHeader eyebrow="INSIGHTS" title="収支分析" />
+      <AssetTrend />
       <div className="analysis-controls">
         <div className="segmented">
           <button
