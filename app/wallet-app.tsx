@@ -229,6 +229,9 @@ const relatedTransactions = (all: Transaction[], t: Transaction) =>
     : [t];
 const byNewestTransactionDate = (a: Transaction, b: Transaction) =>
   new Date(b.occurred_at).getTime() - new Date(a.occurred_at).getTime();
+// Only transfers are "口座振替"; an income/expense without a category is just uncategorised.
+const uncategorizedLabel = (t: Pick<Transaction, "type">) =>
+  t.type === "transfer" ? "口座振替" : "未分類";
 const sortTransactionsByDate = (items: Transaction[]) =>
   [...items].sort(byNewestTransactionDate);
 async function fetchAccounts(): Promise<Account[]> {
@@ -380,9 +383,17 @@ function AuthScreen({
     typeof location !== "undefined" && location.pathname === "/reset-password"
       ? "reset"
       : "login";
-  const [mode, setMode] = useState<"login" | "register" | "forgot" | "reset">(
-    initialMode,
-  );
+  const [mode, setMode] = useState<
+    "login" | "register" | "forgot" | "reset" | "migrate"
+  >(initialMode);
+  // A freshly deployed, empty site offers to import the old PostgreSQL data.
+  const [needsImport, setNeedsImport] = useState(false);
+  useEffect(() => {
+    apiFetch(`${API}/migration/status`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((status) => setNeedsImport(!!status?.needs_import))
+      .catch(() => setNeedsImport(false));
+  }, []);
   const [message, setMessage] = useState(notice);
   const [busy, setBusy] = useState(false);
   const [resetToken, setResetToken] = useState(() =>
@@ -396,6 +407,38 @@ function AuthScreen({
     setMessage("");
     const fd = new FormData(event.currentTarget);
     try {
+      if (mode === "migrate") {
+        const file = fd.get("dump");
+        if (!(file instanceof File) || !file.size)
+          throw new Error("移行用ファイルを選択してください");
+        let dump: unknown;
+        try {
+          dump = JSON.parse(await file.text());
+        } catch {
+          throw new Error("移行用ファイル（JSON）を読み込めませんでした");
+        }
+        const response = await apiFetch(`${API}/migration/import`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: fd.get("email"),
+            password: fd.get("password"),
+            dump,
+          }),
+        });
+        const payload = await response.json().catch(() => ({}));
+        if (!response.ok)
+          throw new Error(
+            response.status === 403
+              ? "移行元の管理者メールアドレスまたはパスワードが正しくありません"
+              : typeof payload.detail === "string"
+                ? payload.detail
+                : "データを移行できませんでした",
+          );
+        setNeedsImport(false);
+        authenticated(payload.user);
+        return;
+      }
       if (mode === "forgot") {
         const response = await apiFetch(`${API}/auth/forgot-password`, {
           method: "POST",
@@ -410,7 +453,7 @@ function AuthScreen({
           setMessage("開発環境用の再設定画面を開きました。");
         } else
           setMessage(
-            "登録済みの場合、再設定メールを送信しました。メールをご確認ください。",
+            "登録済みの場合、再設定メールを送信しました。届かない場合は、管理者に再設定リンクの発行を依頼してください。",
           );
         return;
       }
@@ -502,7 +545,9 @@ function AuthScreen({
                 ? "パスワードをお忘れですか？"
                 : mode === "reset"
                   ? "新しいパスワードを設定"
-                  : "ログイン"}
+                  : mode === "migrate"
+                    ? "既存データを移行"
+                    : "ログイン"}
           </h2>
           <p className="auth-description">
             {mode === "register"
@@ -511,7 +556,9 @@ function AuthScreen({
                 ? "登録したメールアドレスへ再設定リンクを送ります。"
                 : mode === "reset"
                   ? "10文字以上で、英字と数字を含めてください。"
-                  : "登録済みのメールアドレスとパスワードを入力してください。"}
+                  : mode === "migrate"
+                    ? "以前のtallyから書き出した移行用ファイルを選び、移行元の管理者のメールアドレスとパスワードを入力してください。アカウント、パスワード、取引、MCP連携URLがそのまま引き継がれます。"
+                    : "登録済みのメールアドレスとパスワードを入力してください。"}
           </p>
           {message && (
             <div className="auth-message" role="status">
@@ -538,12 +585,20 @@ function AuthScreen({
               <input
                 name="password"
                 type="password"
-                minLength={mode === "login" ? 1 : 10}
+                minLength={mode === "login" || mode === "migrate" ? 1 : 10}
                 autoComplete={
-                  mode === "login" ? "current-password" : "new-password"
+                  mode === "login" || mode === "migrate"
+                    ? "current-password"
+                    : "new-password"
                 }
                 required
               />
+            </label>
+          )}
+          {mode === "migrate" && (
+            <label>
+              <span>移行用ファイル（tally-full-dump.json）</span>
+              <input name="dump" type="file" accept=".json,application/json" required />
             </label>
           )}
           {mode === "reset" && (
@@ -583,7 +638,9 @@ function AuthScreen({
                   ? "再設定メールを送る"
                   : mode === "reset"
                     ? "パスワードを更新"
-                    : "ログイン"}
+                    : mode === "migrate"
+                      ? "データを移行してログイン"
+                      : "ログイン"}
           </button>
           <div className="auth-links">
             {mode === "login" && (
@@ -594,6 +651,11 @@ function AuthScreen({
                 <button type="button" onClick={() => changeMode("register")}>
                   新規アカウント作成
                 </button>
+                {needsImport && (
+                  <button type="button" onClick={() => changeMode("migrate")}>
+                    既存データを移行
+                  </button>
+                )}
               </>
             )}
             {mode !== "login" && (
@@ -1434,16 +1496,16 @@ function TransactionList({
                   className="category-dot"
                   style={{ background: category?.color || "#aaa69f" }}
                 >
-                  {(category?.name || "振")[0]}
+                  {(category?.name || uncategorizedLabel(t))[0]}
                 </span>
-                <span>{category?.name || "口座振替"}</span>
+                <span>{category?.name || uncategorizedLabel(t)}</span>
               </span>
             ) : (
               <span
                 className="category-dot"
                 style={{ background: category?.color || "#aaa69f" }}
               >
-                {(category?.name || "振")[0]}
+                {(category?.name || uncategorizedLabel(t))[0]}
               </span>
             )}
             <span className="transaction-main">
@@ -1452,7 +1514,7 @@ function TransactionList({
                 <small>{transactionKindLabel[t.type]}</small>
               ) : (
                 <small>
-                  {category?.name || "口座振替"} · {accountName}
+                  {category?.name || uncategorizedLabel(t)} · {accountName}
                 </small>
               )}
             </span>
@@ -1761,7 +1823,8 @@ function Transactions({
                 <dt>カテゴリ</dt>
                 <dd>
                   {categories.find((c) => c.id === selected.category_id)
-                    ?.name || "振替"}
+                    ?.name ||
+                    (selected.type === "transfer" ? "振替" : "未分類")}
                 </dd>
               </div>
               <div>
@@ -2929,9 +2992,9 @@ function AccountDetail({
       {payPayImportOpen && (
         <Modal title="PayPay取引を確認して追加" close={() => setPayPayImportOpen(false)}>
           <div className="paypay-import">
-            <p>口座種別に合う取引だけを抽出しました。赤い行は同じ日付・金額の既存取引が見つかった候補です。</p>
+            <p>口座種別に合う取引だけを抽出しました。PayPayへのチャージは取り込み対象外です（手入力してください）。赤い行は同じ日付・金額の既存取引が見つかった候補です。</p>
             {payPayRows.some((item) => item.kind === "transfer") && <label><span>チャージの振替元口座</span><select value={transferSourceAccountId} onChange={(event) => setTransferSourceAccountId(event.target.value)}><option value="">選択してください</option>{paymentCandidates.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>}
-            <div className="paypay-import-list">{payPayRows.map((item, index) => <article key={`${item.source_id}-${index}`} className={item.duplicate ? "duplicate" : ""}><label><input type="checkbox" checked={item.include} onChange={(event) => setPayPayRows((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, include: event.target.checked } : row))} /><span><strong>{item.title}</strong><small>{new Date(item.occurred_at).toLocaleDateString("ja-JP")} · {item.kind === "transfer" ? "チャージ（振替）" : item.transaction_method}</small>{item.duplicate && <em>重複候補：既存の「{item.duplicate_title || "取引"}」を確認してください</em>}</span><b className={item.type === "income" || item.kind === "transfer" ? "amount-in" : ""}>{item.kind === "transfer" ? "振替 " : item.type === "income" ? "+" : "−"}{money(item.amount)}</b></label>{item.duplicate && <button className="danger-link" onClick={() => setPayPayRows((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, include: false } : row))}>追加しない</button>}</article>)}</div>
+            <p className="paypay-import-count">{payPayRows.length}件中 {payPayRows.filter((item) => item.include).length}件を追加します</p><div className="paypay-import-list">{payPayRows.map((item, index) => <article key={`${item.source_id}-${index}`} className={item.duplicate ? "duplicate" : ""}><label><input type="checkbox" checked={item.include} onChange={(event) => setPayPayRows((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, include: event.target.checked } : row))} /><span><strong>{item.title}</strong><small>{new Date(item.occurred_at).toLocaleDateString("ja-JP")} · {item.kind === "transfer" ? "チャージ（振替）" : item.transaction_method}</small>{item.duplicate && <em>重複候補：既存の「{item.duplicate_title || "取引"}」を確認してください</em>}</span><b className={item.type === "income" || item.kind === "transfer" ? "amount-in" : ""}>{item.kind === "transfer" ? "振替 " : item.type === "income" ? "+" : "−"}{money(item.amount)}</b></label>{item.duplicate && <button className="danger-link" onClick={() => setPayPayRows((rows) => rows.map((row, rowIndex) => rowIndex === index ? { ...row, include: false } : row))}>追加しない</button>}</article>)}</div>
             {!payPayRows.length && <p className="muted-text">取り込める取引はありません。</p>}
             <div className="modal-actions"><button className="secondary" onClick={() => setPayPayImportOpen(false)}>キャンセル</button><button className="primary" disabled={importing || !payPayRows.some((item) => item.include)} onClick={applyPayPayImport}>{importing ? "追加中…" : "選択した取引を追加"}</button></div>
           </div>
@@ -3767,10 +3830,22 @@ function Settings({
   const [mcpConnection, setMcpConnection] = useState<McpConnection | null>(null);
   const [revealedMcpUrl, setRevealedMcpUrl] = useState("");
   const [users, setUsers] = useState<User[]>([]);
+  const [chatgptLink, setChatgptLink] = useState<{
+    available: boolean;
+    chatgpt_email: string | null;
+    linked: boolean;
+    linked_to_this_chatgpt: boolean;
+  } | null>(null);
+  const [resetTarget, setResetTarget] = useState("");
+  const [resetLink, setResetLink] = useState("");
   useEffect(() => {
     apiFetch(`${API}/auth/mcp-connection`)
       .then((r) => (r.ok ? r.json() : null))
       .then(setMcpConnection);
+    apiFetch(`${API}/auth/chatgpt-link`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then(setChatgptLink)
+      .catch(() => setChatgptLink(null));
     if (user.role === "admin")
       apiFetch(`${API}/admin/users`)
         .then((r) => (r.ok ? r.json() : []))
@@ -3895,6 +3970,46 @@ function Settings({
       setMcpConnection(null);
       setRevealedMcpUrl("");
       notify("MCP接続URLを無効にしました");
+    }
+  };
+  // Sites cannot send SMTP mail, so administrators hand out one-time reset links.
+  const issueResetLink = async () => {
+    if (!resetTarget) return;
+    const response = await apiFetch(`${API}/admin/users/${resetTarget}/reset-link`, {
+      method: "POST",
+    });
+    if (response.ok) {
+      setResetLink((await response.json()).url);
+      notify("パスワード再設定リンクを発行しました");
+    } else notify("再設定リンクを発行できませんでした");
+  };
+  // Link the ChatGPT account this site was opened with, so the ChatGPT plugin
+  // generated by Sites (fixed /mcp endpoint) can read and record as this user.
+  const toggleChatgptLink = async (link: boolean) => {
+    const response = await apiFetch(`${API}/auth/chatgpt-link`, {
+      method: link ? "POST" : "DELETE",
+    });
+    if (response.ok) {
+      const status = await apiFetch(`${API}/auth/chatgpt-link`);
+      if (status.ok) setChatgptLink(await status.json());
+      notify(link ? "ChatGPTアカウントと連携しました" : "ChatGPT連携を解除しました");
+    } else notify("ChatGPT連携を変更できませんでした");
+  };
+  const fullExport = async () => {
+    try {
+      const r = await apiFetch(`${API}/admin/full-export`);
+      if (!r.ok) throw new Error();
+      const blob = new Blob([JSON.stringify(await r.json())], {
+        type: "application/json",
+      });
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `tally-full-dump-${toDateInput(new Date().toISOString())}.json`;
+      link.click();
+      URL.revokeObjectURL(link.href);
+      notify("全データを書き出しました");
+    } catch {
+      notify("全データの書き出しに失敗しました");
     }
   };
   const updateManagedUser = async (
@@ -4070,7 +4185,33 @@ function Settings({
           <p>
             Streamable HTTP対応のユーザー専用URLです。URLをMCPクライアントへ貼り付けるだけで接続でき、他ユーザーの情報にはアクセスできません。
           </p>
+          <p className="muted-text">
+            サイトを非公開にしている場合は、ChatGPTで発行したバイパストークンをMCPクライアントのヘッダー「OAI-Sites-Authorization: Bearer …」に設定してください。
+          </p>
         </div>
+        {chatgptLink?.available && (
+          <div className="token-list">
+            <div>
+              <span>
+                <strong>ChatGPTアプリとして使う</strong>
+                <small>
+                  {chatgptLink.linked_to_this_chatgpt
+                    ? `連携済み：${chatgptLink.chatgpt_email ?? "このChatGPTアカウント"} からtallyのデータを読み書きできます`
+                    : `${chatgptLink.chatgpt_email ?? "このChatGPTアカウント"} と連携すると、ChatGPTのtallyプラグインからこのアカウントのデータを使えます`}
+                </small>
+              </span>
+              {chatgptLink.linked_to_this_chatgpt ? (
+                <button className="danger-link" onClick={() => toggleChatgptLink(false)}>
+                  連携を解除
+                </button>
+              ) : (
+                <button className="secondary" onClick={() => toggleChatgptLink(true)}>
+                  ChatGPTと連携
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         <div className="token-toolbar">
           <button className="secondary" onClick={issueMcpUrl}>
             {mcpConnection ? "新しいURLを再発行" : "接続URLを発行"}
@@ -4156,6 +4297,48 @@ function Settings({
                 </div>
               ))}
             </div>
+            <div className="token-toolbar">
+              <select
+                aria-label="パスワード再設定リンクを発行するユーザー"
+                value={resetTarget}
+                onChange={(e) => {
+                  setResetTarget(e.target.value);
+                  setResetLink("");
+                }}
+              >
+                <option value="">対象ユーザーを選択</option>
+                {users
+                  .filter((item) => item.is_active)
+                  .map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.name}（{item.email}）
+                    </option>
+                  ))}
+              </select>
+              <button
+                className="secondary"
+                disabled={!resetTarget}
+                onClick={issueResetLink}
+              >
+                再設定リンクを発行
+              </button>
+            </div>
+            {resetLink && (
+              <div className="token-reveal">
+                <strong>このリンクは一度だけ使えます。本人に安全な方法で伝えてください。</strong>
+                <code>{resetLink}</code>
+                <button
+                  className="secondary"
+                  onClick={() =>
+                    navigator.clipboard
+                      .writeText(resetLink)
+                      .then(() => notify("再設定リンクをコピーしました"))
+                  }
+                >
+                  コピー
+                </button>
+              </div>
+            )}
           </section>
           <section className="settings-section panel backup-section">
             <div>
@@ -4194,6 +4377,18 @@ function Settings({
                   onClick={() => fileRef.current?.click()}
                 >
                   {restoring ? "確認中…" : "ファイルを選択"}
+                </button>
+              </article>
+              <article>
+                <span className="backup-icon">⇄</span>
+                <div>
+                  <strong>全データを書き出す（移行用）</strong>
+                  <p>
+                    全ユーザーのアカウントと家計データを、移行用の形式で保存します。
+                  </p>
+                </div>
+                <button className="secondary" onClick={fullExport}>
+                  ファイルを保存
                 </button>
               </article>
             </div>

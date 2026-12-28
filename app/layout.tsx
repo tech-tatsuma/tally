@@ -6,7 +6,7 @@ export const metadata: Metadata = {
   title: "tally — 今日の残高を、楽しみに開く",
   description: "家計、資産、日々の記録をひとつに。毎日の資産管理を楽しく見るアプリ",
   manifest: "/manifest.webmanifest",
-  icons: { icon: "/tally-icon.svg", shortcut: "/tally-icon.svg", apple: [{ url: "/tally-180.png", sizes: "180x180", type: "image/png" }] },
+  icons: { icon: "/tally-receipt-192.png", shortcut: "/tally-receipt-192.png", apple: [{ url: "/tally-receipt-180.png", sizes: "180x180", type: "image/png" }] },
   appleWebApp: { capable: true, title: "tally", statusBarStyle: "default" },
   openGraph: { title: "tally", description: "今日の残高を、楽しみに開く。", images: ["/og.png"] },
   twitter: { card: "summary_large_image", title: "tally", description: "今日の残高を、楽しみに開く。", images: ["/og.png"] },

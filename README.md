@@ -106,6 +106,9 @@ tallyは、日々の収入・支出・振替と口座残高を管理しながら
 | AI連携 | FastMCP / Streamable HTTP |
 | 開発・起動 | Docker Compose |
 
+> [!NOTE]
+> ChatGPT Sites 版では、API・認証・MCP・定期処理を Worker 内の TypeScript（`server/`）に移植し、データベースを Sites 内蔵の D1 に移しています。構成の違い、代替手段、既存 PostgreSQL データの移行手順は [docs/sites-migration.md](docs/sites-migration.md) を参照してください。
+
 <p align="right">(<a href="#readme-top">先頭に戻る</a>)</p>
 
 ## はじめに
