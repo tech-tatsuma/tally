@@ -1,6 +1,8 @@
 /** Cloudflare Worker entry point for the vinext-starter template. */
 import { handleImageOptimization, DEFAULT_DEVICE_SIZES, DEFAULT_IMAGE_SIZES } from "vinext/server/image-optimization";
 import handler from "vinext/server/app-router-entry";
+import { processAllUsers } from "../server/api";
+import { Db, readSettings } from "../server/core";
 
 interface Env {
   ASSETS: Fetcher;
@@ -41,6 +43,15 @@ const worker = {
     }
 
     return handler.fetch(request, env, ctx);
+  },
+
+  // Replacement for the old hourly `app.scheduler` container. Sites does not
+  // document cron triggers today; if they are configured this runs every due
+  // recurring transaction and credit-card settlement. Otherwise the same work
+  // happens lazily on API/MCP access (server/api.ts autoProcess) or through
+  // POST /api/v1/cron/run with CRON_SECRET.
+  async scheduled(_event: unknown, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(processAllUsers(new Db(env.DB), readSettings(env as unknown as Record<string, unknown>)));
   },
 };
 
