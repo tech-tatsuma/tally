@@ -186,11 +186,9 @@ const toDateInput = (value: string) =>
     new Date(value),
   );
 const monthWindow = (offset: number) => {
-  const now = new Date();
-  return {
-    start: new Date(now.getFullYear(), now.getMonth() + offset, 1),
-    end: new Date(now.getFullYear(), now.getMonth() + offset + 1, 1),
-  };
+  const [year, month] = toDateInput(new Date().toISOString()).split("-").map(Number);
+  const first = (delta: number) => new Date(Date.UTC(year, month - 1 + delta, 1, -9));
+  return { start: first(offset), end: first(offset + 1) };
 };
 const inRange = (value: string, start: Date, end: Date) => {
   const at = new Date(value);
@@ -315,17 +313,9 @@ const monthlySeries = (
     const at =
       monthsAgo === 0
         ? now
-        : new Date(
-            now.getFullYear(),
-            now.getMonth() - monthsAgo + 1,
-            0,
-            23,
-            59,
-            59,
-            999,
-          );
+        : new Date(monthWindow(-monthsAgo).end.getTime() - 1);
     return {
-      label: `${at.getMonth() + 1}月`,
+      label: `${Number(toDateInput(at.toISOString()).slice(5, 7))}月`,
       value: assetsAt(accounts, transactions, at, accountId, valuations),
     };
   });
@@ -2134,7 +2124,7 @@ function TransactionForm({
               required
               name="date"
               type="date"
-              defaultValue={new Date().toISOString().slice(0, 10)}
+              defaultValue={toDateInput(new Date().toISOString())}
             />
           </label>
           <label>
@@ -3570,7 +3560,7 @@ function RecurringEditor({
     item?.type || "expense",
   );
   const [saving, setSaving] = useState(false);
-  const start = item?.start_date || new Date().toISOString().slice(0, 10);
+  const start = item?.start_date || toDateInput(new Date().toISOString());
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setSaving(true);
@@ -3837,7 +3827,7 @@ function Settings({
       });
       const link = document.createElement("a");
       link.href = URL.createObjectURL(blob);
-      link.download = `tally-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      link.download = `tally-backup-${toDateInput(new Date().toISOString())}.json`;
       link.click();
       URL.revokeObjectURL(link.href);
       notify("バックアップを書き出しました");

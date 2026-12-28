@@ -44,9 +44,11 @@ def iter_due_closing_dates(today: date, closing_day: int, payment_day: int, offs
 
 
 def _occurred_date(value: datetime) -> date:
-    if value.tzinfo is None:
-        return value.date()
-    return value.astimezone(timezone.utc).date()
+    return valuation_as_of(value)
+
+
+def local_midnight_utc(day: date) -> datetime:
+    return datetime.combine(day, time.min, tzinfo=get_settings().timezone).astimezone(timezone.utc)
 
 
 def app_today() -> date:
@@ -377,7 +379,7 @@ class FinanceService:
                 period_key = closing.strftime("%Y-%m")
                 already = await self.session.scalar(select(CreditSettlement.id).where(CreditSettlement.credit_account_id == credit.id, CreditSettlement.period_key == period_key))
                 if already: continue
-                cutoff = datetime.combine(closing + timedelta(days=1), time(0), tzinfo=timezone.utc)
+                cutoff = local_midnight_utc(closing + timedelta(days=1))
                 batch = [tx for tx in remaining if (tx.occurred_at if tx.occurred_at.tzinfo else tx.occurred_at.replace(tzinfo=timezone.utc)) < cutoff]
                 if not batch: continue
                 amount = sum((tx.amount if tx.type == TransactionType.expense else -tx.amount for tx in batch), Decimal("0"))
@@ -401,8 +403,18 @@ class FinanceService:
 
     async def dashboard(self) -> dict:
         accounts = await self.list_accounts(); total = sum((a["current_balance"] for a in accounts), Decimal("0"))
-        now = datetime.now(timezone.utc); start = datetime(now.year, now.month, 1, tzinfo=timezone.utc)
-        txs, _ = await self.repo.list_transactions(self.user_id, start=start, page_size=8)
-        income = sum((Decimal(t.amount) for t in txs if t.type == TransactionType.income), Decimal("0"))
-        expense = sum((Decimal(t.amount) for t in txs if t.type == TransactionType.expense), Decimal("0"))
+        first = app_today().replace(day=1)
+        start = local_midnight_utc(first)
+        stop = local_midnight_utc(date(*add_months(first.year, first.month, 1), 1))
+        txs, _ = await self.repo.list_transactions(
+            self.user_id, start=start, end=stop - timedelta(microseconds=1), page_size=6
+        )
+        totals = dict((await self.session.execute(
+            select(Transaction.type, func.sum(Transaction.amount)).where(
+                Transaction.user_id == self.user_id,
+                Transaction.occurred_at >= start, Transaction.occurred_at < stop,
+            ).group_by(Transaction.type)
+        )).all())
+        income = totals.get(TransactionType.income, Decimal("0"))
+        expense = totals.get(TransactionType.expense, Decimal("0"))
         return {"total_assets": total, "accounts": accounts, "month": {"income": income, "expense": expense, "balance": income - expense}, "recent_transactions": txs[:6]}

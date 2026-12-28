@@ -164,3 +164,17 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
     text-align:start;
   }
 }
+
+
+.settings-page .token-toolbar { gap:12px; flex-wrap:wrap; min-width:0 }
+.settings-page .token-toolbar select { flex:1 1 18rem; min-width:0; max-width:100%; min-height:44px; padding:8px; border:1px solid var(--border); border-radius:6px; background:white; text-overflow:ellipsis }
+.settings-page .token-toolbar button { flex:none; white-space:nowrap }
+.settings-page :is(.profile-row,.user-table,.token-list) { overflow-wrap:anywhere }
+@media(max-width:760px){
+  .settings-page .token-toolbar,.settings-page .profile-actions,.settings-page .token-reveal { display:grid; grid-template-columns:minmax(0,1fr); gap:10px }
+  .settings-page .token-toolbar > *,.settings-page .profile-actions button { width:100%; min-width:0; min-height:44px }
+  .settings-page .user-table>div { grid-template-columns:38px minmax(0,1fr) 46px }
+  .settings-page .user-table select { min-width:0; width:100%; grid-column:2/-1 }
+  .settings-page .profile-row > div,.settings-page .token-list span { min-width:0; max-width:100% }
+  .settings-page .token-list>div { flex-wrap:wrap }
+}
